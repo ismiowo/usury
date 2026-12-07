@@ -282,6 +282,97 @@ def test_verify_diff_closed_loop_verdicts_and_canon_events(tmp_path: Path) -> No
     assert out_reg["verdict"] == "regressed"
     assert out_reg["aggregate"]["missing_partner_count"] == 1
 
+    # Case 3: Carpet-sweeping complexity into a newly created file cannot game verdict as "improved"
+    carpet_sweep_report = DiffImpactReport(
+        base_ref="main",
+        head_ref="feat/carpet-sweep",
+        touched_files=[
+            TouchedFileImpact(
+                path="src/billing/core.py",
+                hotspot=hs,
+                rank=1,
+                is_essential=False,
+                ast_delta=_Delta(
+                    path="src/billing/core.py",
+                    before_max_func_cog=28,
+                    after_max_func_cog=3,
+                    before_cog=40,
+                    after_cog=10,
+                    before_sloc=120,
+                    after_sloc=40,
+                ),
+            ),
+            TouchedFileImpact(
+                path="src/billing/extracted_dump.py",
+                hotspot=None,
+                rank=None,
+                is_essential=False,
+                ast_delta=_Delta(
+                    path="src/billing/extracted_dump.py",
+                    before_max_func_cog=None,
+                    after_max_func_cog=25,
+                    before_cog=None,
+                    after_cog=32,
+                    before_sloc=None,
+                    after_sloc=85,
+                ),
+            ),
+        ],
+        missing_partners=[],
+        critical_hotspot_hits=1,
+        complexity_regressions=0,
+    )
+    out_sweep = verify_diff_change(DiffPipelineResult(res, carpet_sweep_report, 10.0, 2))
+    assert out_sweep["verdict"] == "regressed"
+    assert out_sweep["aggregate"]["net_max_func_cog_delta"] == 0
+    assert out_sweep["aggregate"]["net_total_cog_delta"] == 2
+    assert out_sweep["aggregate"]["complexity_regressions"] == 1
+
+    # Case 4: Legitimate extraction into a clean small helper file still verifies as "improved"
+    clean_extract_report = DiffImpactReport(
+        base_ref="main",
+        head_ref="feat/clean-extract",
+        touched_files=[
+            TouchedFileImpact(
+                path="src/billing/core.py",
+                hotspot=hs,
+                rank=1,
+                is_essential=False,
+                ast_delta=_Delta(
+                    path="src/billing/core.py",
+                    before_max_func_cog=28,
+                    after_max_func_cog=6,
+                    before_cog=40,
+                    after_cog=12,
+                    before_sloc=120,
+                    after_sloc=50,
+                ),
+            ),
+            TouchedFileImpact(
+                path="src/billing/helper.py",
+                hotspot=None,
+                rank=None,
+                is_essential=False,
+                ast_delta=_Delta(
+                    path="src/billing/helper.py",
+                    before_max_func_cog=None,
+                    after_max_func_cog=6,
+                    before_cog=None,
+                    after_cog=14,
+                    before_sloc=None,
+                    after_sloc=45,
+                ),
+            ),
+        ],
+        missing_partners=[],
+        critical_hotspot_hits=1,
+        complexity_regressions=0,
+    )
+    out_extract = verify_diff_change(DiffPipelineResult(res, clean_extract_report, 10.0, 2))
+    assert out_extract["verdict"] == "improved"
+    assert out_extract["aggregate"]["net_max_func_cog_delta"] == -16
+    assert out_extract["aggregate"]["net_total_cog_delta"] == -14
+
 
 def test_context_pack_markdown_and_canon_modes(tmp_path: Path) -> None:
     res = _sample_analysis(tmp_path)
@@ -314,7 +405,8 @@ def test_mcp_server_jsonrpc_protocol_and_all_tools(tmp_path: Path) -> None:
     assert server.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
 
     listing = server.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-    tool_names = {t["name"] for t in listing["result"]["tools"]}
+    tools = listing["result"]["tools"]
+    tool_names = {t["name"] for t in tools}
     assert tool_names == {
         "usury_analyze",
         "usury_diff",
@@ -322,6 +414,10 @@ def test_mcp_server_jsonrpc_protocol_and_all_tools(tmp_path: Path) -> None:
         "usury_suggest_remediation",
         "usury_context_pack",
     }
+    for tool in tools:
+        props = tool["inputSchema"]["properties"]
+        for common_key in ("min_commits", "max_commits", "half_life_days", "include_tests", "coverage_path"):
+            assert common_key in props, f"{tool['name']} missing {common_key} in inputSchema"
 
     # 2. Unknown method returns -32601
     bad_method = server.handle_message({"jsonrpc": "2.0", "id": 3, "method": "nope"})
@@ -446,10 +542,25 @@ def test_mcp_server_jsonrpc_protocol_and_all_tools(tmp_path: Path) -> None:
     _git("add", "app.py")
     _git("commit", "-m", "refactor: simplify process branching")
 
-    diff_resp = server.handle_message(
+    # Prime the cache on mini_repo, then confirm usury_diff reuses it without re-running analysis
+    mini_analyze = server.handle_message(
         {
             "jsonrpc": "2.0",
             "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "usury_analyze",
+                "arguments": {"repo_path": str(mini_repo), "min_commits": 1},
+            },
+        }
+    )
+    assert mini_analyze["result"]["isError"] is False
+    cache_keys_before = set(server._cache.keys())
+
+    diff_resp = server.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 10,
             "method": "tools/call",
             "params": {
                 "name": "usury_diff",
@@ -458,6 +569,7 @@ def test_mcp_server_jsonrpc_protocol_and_all_tools(tmp_path: Path) -> None:
         }
     )
     assert diff_resp["result"]["isError"] is False
+    assert set(server._cache.keys()) == cache_keys_before
     parsed_diff = json.loads(diff_resp["result"]["content"][0]["text"])
     assert parsed_diff["verdict"] in ("improved", "neutral", "regressed")
     assert len(parsed_diff["canon_events"]) >= 1

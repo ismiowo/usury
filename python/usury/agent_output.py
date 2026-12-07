@@ -477,6 +477,8 @@ def verify_diff_change(pipe: DiffPipelineResult) -> dict[str, object]:
     net_total_cog = 0
     net_sloc = 0
     improvements = 0
+    new_file_regressions = 0
+    new_file_cog_threshold = 15
 
     for t in report.touched_files:
         d = t.ast_delta
@@ -495,15 +497,37 @@ def verify_diff_change(pipe: DiffPipelineResult) -> dict[str, object]:
             )
             else None
         )
-        if max_cog_delta is not None:
-            net_max_cog += max_cog_delta
-        if total_cog_delta is not None:
-            net_total_cog += total_cog_delta
-        if t.sloc_delta is not None:
-            net_sloc += t.sloc_delta
+        sloc_delta = t.sloc_delta
 
-        if d is not None and d.before_max_func_cog is None and d.after_max_func_cog is not None:
+        is_new_file = (
+            d is not None
+            and d.before_max_func_cog is None
+            and d.after_max_func_cog is not None
+        )
+        is_deleted_file = (
+            d is not None
+            and d.before_max_func_cog is not None
+            and d.after_max_func_cog is None
+        )
+
+        # Count complexity added in newly created non-interface files so moving a messy
+        # function out of a hotspot into a brand-new file can't game the verdict as "improved".
+        if is_new_file and d is not None:
+            if not t.is_interface:
+                max_cog_delta = d.after_max_func_cog
+                total_cog_delta = d.after_cog
+                if d.after_sloc is not None:
+                    sloc_delta = d.after_sloc
+                if (d.after_max_func_cog or 0) >= new_file_cog_threshold:
+                    new_file_regressions += 1
             status = "new"
+        elif is_deleted_file and d is not None:
+            if not t.is_interface:
+                max_cog_delta = -(d.before_max_func_cog or 0)
+                total_cog_delta = -(d.before_cog or 0) if d.before_cog is not None else None
+                if d.before_sloc is not None:
+                    sloc_delta = -d.before_sloc
+            status = "deleted"
         elif (max_cog_delta is not None and max_cog_delta > 0) or (
             total_cog_delta is not None and total_cog_delta > 0 and (max_cog_delta or 0) >= 0
         ):
@@ -515,6 +539,13 @@ def verify_diff_change(pipe: DiffPipelineResult) -> dict[str, object]:
             improvements += 1
         else:
             status = "neutral"
+
+        if max_cog_delta is not None:
+            net_max_cog += max_cog_delta
+        if total_cog_delta is not None:
+            net_total_cog += total_cog_delta
+        if sloc_delta is not None:
+            net_sloc += sloc_delta
 
         deltas_out.append(
             {
@@ -531,7 +562,7 @@ def verify_diff_change(pipe: DiffPipelineResult) -> dict[str, object]:
                 "max_func_cog_delta": max_cog_delta,
                 "total_cog_delta": total_cog_delta,
                 "nesting_delta": nesting_delta,
-                "sloc_delta": t.sloc_delta,
+                "sloc_delta": sloc_delta,
                 "after_worst_func": (
                     f"{d.after_worst_func_name}:{d.after_worst_func_line}"
                     if (d and d.after_worst_func_name and d.after_worst_func_line)
@@ -552,13 +583,20 @@ def verify_diff_change(pipe: DiffPipelineResult) -> dict[str, object]:
         for m in report.missing_partners[:10]
     ]
 
-    has_regression = report.complexity_regressions > 0 or bool(report.missing_partners)
-    if has_regression and (improvements == 0 or net_max_cog >= 0):
+    effective_regressions = report.complexity_regressions + new_file_regressions
+    has_regression = effective_regressions > 0 or bool(report.missing_partners)
+    net_improved = (net_max_cog < 0) or (net_max_cog <= 0 and net_total_cog < 0)
+    if has_regression and (improvements == 0 or not net_improved):
         verdict = "regressed"
-    elif improvements > 0 and not report.missing_partners and (
-        report.complexity_regressions == 0 or net_max_cog < 0
+    elif (
+        improvements > 0
+        and not report.missing_partners
+        and net_improved
+        and (effective_regressions == 0 or net_max_cog < 0)
     ):
         verdict = "improved"
+    elif improvements > 0 and (net_max_cog > 0 or net_total_cog > 0):
+        verdict = "regressed"
     else:
         verdict = "neutral"
 
@@ -570,7 +608,7 @@ def verify_diff_change(pipe: DiffPipelineResult) -> dict[str, object]:
     summary = (
         f"Verdict {verdict.upper()} on {ref_label}: "
         f"net max_fn_cog {net_max_cog:+d}, net total_cog {net_total_cog:+d}, "
-        f"{report.complexity_regressions} complexity regressions, "
+        f"{effective_regressions} complexity regressions, "
         f"{improvements} improvements, {len(report.missing_partners)} missing co-change partners."
     )
 
@@ -622,7 +660,7 @@ def verify_diff_change(pipe: DiffPipelineResult) -> dict[str, object]:
             "net_max_func_cog_delta": net_max_cog,
             "net_total_cog_delta": net_total_cog,
             "net_sloc_delta": net_sloc,
-            "complexity_regressions": report.complexity_regressions,
+            "complexity_regressions": effective_regressions,
             "complexity_improvements": improvements,
             "critical_hotspot_hits": report.critical_hotspot_hits,
             "blind_hotspot_hits": report.blind_hotspot_hits,

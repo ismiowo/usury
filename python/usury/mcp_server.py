@@ -21,6 +21,29 @@ from usury.pipeline import AnalysisOptions, AnalysisResult, run_analysis, run_di
 MCP_PROTOCOL_VERSION = "2024-11-05"
 CACHE_TTL_SECS = 30.0
 
+_COMMON_ANALYSIS_PROPS: dict[str, Any] = {
+    "max_commits": {
+        "type": "integer",
+        "description": "Git history window in commits (default 2500).",
+    },
+    "min_commits": {
+        "type": "integer",
+        "description": "Minimum commits required for a file to be ranked (default 3).",
+    },
+    "half_life_days": {
+        "type": "number",
+        "description": "Exponential decay half-life in days (default 180; 0 disables).",
+    },
+    "include_tests": {
+        "type": "boolean",
+        "description": "Include test files in analysis and coupling (default false).",
+    },
+    "coverage_path": {
+        "type": "string",
+        "description": "Optional path to LCOV (lcov.info) or Cobertura XML (coverage.xml).",
+    },
+}
+
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "usury_analyze",
@@ -45,18 +68,7 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Maximum hotspots to return (default 10).",
                 },
-                "max_commits": {
-                    "type": "integer",
-                    "description": "Git history window in commits (default 2500).",
-                },
-                "half_life_days": {
-                    "type": "number",
-                    "description": "Exponential decay half-life in days (default 180; 0 disables).",
-                },
-                "coverage_path": {
-                    "type": "string",
-                    "description": "Optional path to LCOV (lcov.info) or Cobertura XML (coverage.xml).",
-                },
+                **_COMMON_ANALYSIS_PROPS,
             },
             "required": ["repo_path"],
         },
@@ -65,7 +77,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "usury_diff",
         "description": (
             "Closed-loop diff verification: evaluates touched hotspots, rename-aware AST complexity "
-            "deltas, contract changes, blind hotspots, and forgotten temporal co-change partners. "
+            "deltas (including complexity introduced in newly created files), contract changes, "
+            "blind hotspots, and forgotten temporal co-change partners. "
             "Emits a deterministic verdict (improved/neutral/regressed) plus Canon-compatible event payloads."
         ),
         "inputSchema": {
@@ -83,10 +96,7 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Target git ref; omit to evaluate the current working tree.",
                 },
-                "coverage_path": {
-                    "type": "string",
-                    "description": "Optional path to LCOV or Cobertura XML report.",
-                },
+                **_COMMON_ANALYSIS_PROPS,
             },
             "required": ["repo_path"],
         },
@@ -95,7 +105,7 @@ TOOLS: list[dict[str, Any]] = [
         "name": "usury_query",
         "description": (
             "Query exact 4-pillar score math, historical churn/fixes/rework, coverage, and coupled "
-            "partners for a specific file path or function name."
+            "partners for a specific file path (exact or suffix) or a file's single worst function name."
         ),
         "inputSchema": {
             "type": "object",
@@ -106,12 +116,9 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "target": {
                     "type": "string",
-                    "description": "File path (exact or suffix) or worst function name to inspect.",
+                    "description": "File path (exact or suffix) or the file's worst function name to inspect.",
                 },
-                "coverage_path": {
-                    "type": "string",
-                    "description": "Optional path to LCOV or Cobertura XML report.",
-                },
+                **_COMMON_ANALYSIS_PROPS,
             },
             "required": ["repo_path", "target"],
         },
@@ -133,10 +140,7 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Hotspot rank ('1', '#1') or relative file path.",
                 },
-                "coverage_path": {
-                    "type": "string",
-                    "description": "Optional path to LCOV or Cobertura XML report.",
-                },
+                **_COMMON_ANALYSIS_PROPS,
             },
             "required": ["repo_path", "hotspot"],
         },
@@ -163,10 +167,7 @@ TOOLS: list[dict[str, Any]] = [
                     "enum": ["markdown", "canon"],
                     "description": "Output format: 'markdown' brief or 'canon' assertion facts.",
                 },
-                "coverage_path": {
-                    "type": "string",
-                    "description": "Optional path to LCOV or Cobertura XML report.",
-                },
+                **_COMMON_ANALYSIS_PROPS,
             },
             "required": ["repo_path"],
         },
@@ -221,6 +222,7 @@ class UsuryMCPServer:
             options.max_commits,
             options.min_commits,
             options.half_life_days,
+            options.include_tests,
             cov_str,
             options.auto_coverage,
         )
@@ -243,6 +245,7 @@ class UsuryMCPServer:
             max_commits=int(args.get("max_commits", 2500)),
             min_commits=int(args.get("min_commits", 3)),
             half_life_days=float(args.get("half_life_days", 180.0)),
+            include_tests=bool(args.get("include_tests", False)),
             coverage_path=cov_path,
             auto_coverage=True,
         )
@@ -306,7 +309,14 @@ class UsuryMCPServer:
                 base = str(args.get("base") or "HEAD~1")
                 head_raw = args.get("head")
                 head = str(head_raw) if head_raw else None
-                pipe = run_diff(repo_path, base_ref=base, head_ref=head, options=opts)
+                res = self._get_analysis(repo_path, opts)
+                pipe = run_diff(
+                    repo_path,
+                    base_ref=base,
+                    head_ref=head,
+                    options=opts,
+                    analysis=res,
+                )
                 out = verify_diff_change(pipe)
             elif tool_name == "usury_query":
                 target = str(args.get("target") or "").strip()

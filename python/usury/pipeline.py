@@ -198,23 +198,28 @@ def run_diff(
     base_ref: str,
     head_ref: str | None = None,
     options: AnalysisOptions | None = None,
+    analysis: AnalysisResult | None = None,
 ) -> DiffPipelineResult:
     """Ejecuta el pipeline de analisis + delta AST del diff y evalua impacto de PR."""
     opts = options or AnalysisOptions()
-    analysis = run_analysis(repo_path, options=opts)
+    resolved_analysis = analysis if analysis is not None else run_analysis(repo_path, options=opts)
     diff_res = diff_repo_ast(
-        str(analysis.repo_path),
+        str(resolved_analysis.repo_path),
         base_ref,
         head_ref,
         include_tests=opts.include_tests,
     )
 
     # Si hubo archivos nuevos en el diff que no estaban en el snapshot, alineamos cobertura tambien para ellos
-    cov_map = analysis.coverage_by_file
-    if opts.coverage_path is not None or (opts.auto_coverage and analysis.coverage_source is not None):
-        all_paths = list({*(item.snapshot.path for item in analysis.hotspots), *diff_res.changed_files})
+    cov_map = resolved_analysis.coverage_by_file
+    if opts.coverage_path is not None or (
+        opts.auto_coverage and resolved_analysis.coverage_source is not None
+    ):
+        all_paths = list(
+            {*(item.snapshot.path for item in resolved_analysis.hotspots), *diff_res.changed_files}
+        )
         cov_map, _, _ = _resolve_coverage(
-            analysis.repo_path,
+            resolved_analysis.repo_path,
             known_paths=all_paths,
             explicit_path=opts.coverage_path,
             auto_discover=opts.auto_coverage,
@@ -225,13 +230,13 @@ def run_diff(
         head_ref=head_ref,
         changed_files=diff_res.changed_files,
         ast_deltas=diff_res.ast_deltas,
-        ranked_hotspots=analysis.hotspots,
-        coupling_pairs=analysis.coupling_pairs,
-        config=analysis.config,
+        ranked_hotspots=resolved_analysis.hotspots,
+        coupling_pairs=resolved_analysis.coupling_pairs,
+        config=resolved_analysis.config,
         coverage_by_file=cov_map,
     )
     return DiffPipelineResult(
-        analysis=analysis,
+        analysis=resolved_analysis,
         diff_report=diff_report,
         diff_elapsed_ms=diff_res.elapsed_ms,
         changed_count=len(diff_res.changed_files),

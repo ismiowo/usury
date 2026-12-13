@@ -13,7 +13,7 @@ static FIX_COMMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("regex valido")
 });
 
-// Commits masivos de formateo o rename global ensucian el acoplamiento temporal.
+// Large formatting sweeps or global renames pollute temporal co-change coupling.
 const MAX_FILES_FOR_COUPLING: usize = 15;
 const COUPLING_CONF_THRESHOLD: f64 = 0.40;
 
@@ -53,14 +53,14 @@ pub fn aggregate_git_signals(
     let mut authors_by_file: HashMap<String, HashSet<String>> = HashMap::new();
     let mut fix_by_file: HashMap<String, usize> = HashMap::new();
 
-    // Rastreador exacto de intervalos de lineas por archivo
+    // Per-file exact line-interval rework tracker
     let mut rework_trackers: HashMap<String, FileReworkTracker> = HashMap::new();
     let mut rework_deleted: HashMap<String, usize> = HashMap::new();
     let mut pair_counts: HashMap<(String, String), usize> = HashMap::new();
     let mut pair_decayed: HashMap<(String, String), f64> = HashMap::new();
 
-    // Reloj determinista: usamos el ultimo commit de la ventana (nunca SystemTime::now)
-    // para que los backtests T1 -> T2 sean reproducibles y sin leakage temporal.
+    // Deterministic clock: anchor on the window's final commit (never SystemTime::now)
+    // so T1 -> T2 backtests remain reproducible with zero temporal leakage.
     let ref_ts = commits_chrono.last().map_or(0, |c| c.ts);
     let window_secs = (rework_window_days as i64) * 86_400;
 
@@ -167,8 +167,8 @@ pub fn aggregate_git_signals(
         }
     }
 
-    // Priorizamos levemente pares cross-boundary (x1.25) porque cruzan fronteras de modulo
-    // y suelen reflejar deuda arquitectonica mas grave que dos archivos vecinos.
+    // Slightly boost cross-boundary pairs (1.25x): coupling across module boundaries
+    // usually signals deeper architectural debt than two adjacent files.
     strong_pairs.sort_by(|a, b| {
         let bonus_a = if a.cross_boundary { 1.25 } else { 1.0 };
         let bonus_b = if b.cross_boundary { 1.25 } else { 1.0 };
@@ -437,7 +437,7 @@ mod tests {
         let old = signals.get("old.py").unwrap();
         let recent = signals.get("recent.py").unwrap();
 
-        // Con half-life = 180 dias, el commit de hace 180 dias debe pesar exactamente 0.5x
+        // With a 180-day half-life, a commit 180 days ago must weigh exactly 0.5x
         assert!((old.decayed_commits - 0.5).abs() < 1e-6);
         assert!((recent.decayed_commits - 1.0).abs() < 1e-6);
         assert!((old.decayed_churn - 50.0).abs() < 1e-6);

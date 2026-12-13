@@ -4,8 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust + Python](https://img.shields.io/badge/Core-Rust%20%2B%20PyO3%20%28abi3%29-orange.svg)](#architecture)
 
-> **Self-auditing, evidence-calibrated technical debt engine.**  
-> Rust core (`PyO3` + `tree-sitter` + `rayon`) + rolling out-of-sample validation (`T1 -> T2 -> T3`) in Python.
+> **Offline Git + AST technical debt engine with built-in out-of-sample self-auditing.**  
+> Rust core (`PyO3` + `tree-sitter` + `rayon`) pinpointing exact hotspots, hunk-level rework, and forgotten co-changes in ~1s — verified against 5 baselines in Python.
 
 ![Usury offline HTML ledger report on BurntSushi/ripgrep](docs/assets/report-ripgrep.png)
 
@@ -17,9 +17,10 @@ Most technical debt tools fail developers for two reasons:
 1. **Unvalidated rules**: static thresholds and composite scores rarely prove whether their top alerts actually predict future maintenance pain in *your* codebase.
 2. **Metric theater**: invented "remediation hours" or "6-month TDR forecasts" destroy trust the first time they disagree with reality.
 
-**Usury** focuses on **transparent, self-auditing prioritization**:
+**Usury** combines **actionable structural + Git diagnostics** with **transparent self-auditing**:
 - Runs **100% offline in ~1 second** on any local Git repository — no server, no database, no accounts.
-- Uses **rolling-origin out-of-sample validation (`T1 -> T2` fit, `T2 -> T3` test)**: fits weights for 4 pillars on `T1 -> T2` using historical AST snapshots (`git cat-file --batch`), freezes those weights, and evaluates strictly out-of-sample on unseen `T3` commits against **5 explicit baselines** (Random 20%, LOC-only, Static AST, Churn-only, and Fixed Global Prior) with **95% bootstrap confidence intervals**:
+- Goes beyond raw file-size rankings by pinpointing the **exact worst function and line** (`fn:line`), tracking **exact hunk-level early rework**, surfacing **cross-boundary temporal coupling**, and catching **forgotten co-changes on PR diffs** (`usury diff`).
+- Audits itself on every run via **rolling-origin out-of-sample validation (`T1 -> T2` fit, `T2 -> T3` test)**: fits weights across 4 pillars using historical AST snapshots (`git cat-file --batch`), freezes them, and benchmarks strictly out-of-sample on unseen `T3` commits against **5 explicit baselines** (Random 20%, LOC-only, Static AST, Churn-only, and Fixed Global Prior) with **95% bootstrap confidence intervals**:
   1. **Movement** (time-decayed `churn` + `commits`)
   2. **Complexity Peak** (pinpointed `worst_func_name:line` + `max_func_cognitive` + `sloc` via `tree-sitter`)
   3. **Social Friction** (author fragmentation; automatically disabled in single-maintainer repos where top author >= 75% of commits)
@@ -41,8 +42,8 @@ Reproducible via `python scripts/bench.py <repo1> <repo2> ...` (Windows x64 MSVC
 
 **What these numbers honestly show:**
 - Across all three repositories, the lower bound of Usury's 95% bootstrap CI stays strictly above the 20% random baseline (`1.8x` to `2.7x` lift).
-- On small-to-medium repositories (`N = 19..58`), Empirical Bayes shrinkage intentionally keeps calibrated weights close to the fixed prior to prevent overfitting — so Usury calibrated matches the fixed prior on raw Top-20% capture, and simpler baselines like Static AST or LOC remain within the 95% CI.
-- The practical value of Usury over LOC or Static AST alone is that it pairs comparable or stronger defect-capture lift with **actionable diagnostics** that single metrics miss: exact function pinpointing (`next:1218`, `from_low_args:117`, `tokens_to_regex:713`), cross-boundary temporal coupling (`hiargs.rs <-> ban.rs`), exact hunk-level rework, and PR-time forgotten co-change detection (`usury diff`).
+- On small-to-medium held-out windows (`N = 19..58`), Empirical Bayes shrinkage deliberately pulls calibrated weights back toward the fixed prior to avoid overfitting — so calibrated capture matches the fixed prior, and raw `LOC` or `Static AST` can tie or edge ahead on Top-20% capture alone.
+- Where Usury earns its keep over `LOC` or static linters is **actionability at PR and refactor time**: pinpointing the exact worst function (`next:1218`, `from_low_args:117`, `tokens_to_regex:713`), flagging cross-boundary temporal coupling (`hiargs.rs <-> ban.rs`), measuring exact hunk-level rework, and warning about forgotten co-change partners in `usury diff` and MCP agent workflows.
 
 <details>
 <summary>Preview: Usury offline report on pallets/flask (Python)</summary>

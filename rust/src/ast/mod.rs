@@ -18,9 +18,9 @@ use crate::ast::python::PythonSpec;
 use crate::ast::rust_lang::RustSpec;
 use crate::ast::typescript::{JS_SPEC, TSX_SPEC, TS_SPEC};
 
-// Contrato abierto/cerrado para lenguajes: sumar otro lenguaje es implementar este trait
-// en un archivo nuevo y agregarlo a `ALL_SPECS`. Tanto el walker como los pathspecs de git
-// lo heredan automaticamente.
+// Open/closed language contract: adding a language means implementing this trait
+// in a new file and registering it in `ALL_SPECS`. Both the AST walker and git
+// pathspecs pick it up automatically.
 pub trait LanguageSpec: Sync {
     fn name(&self) -> &'static str;
     fn extensions(&self) -> &'static [&'static str];
@@ -93,8 +93,8 @@ pub fn is_supported_source(path: &str) -> bool {
     spec_for_path(path).is_some()
 }
 
-/// Genera los pathspecs (`*.py`, `*.rs`, `*.ts`, `*.go`, ...) desde una sola fuente de verdad
-/// para que `git log` y `tree-sitter` nunca queden desincronizados.
+/// Generates git pathspecs (`*.py`, `*.rs`, `*.ts`, `*.go`, ...) from a single source
+/// of truth so `git log` and `tree-sitter` never fall out of sync.
 pub fn supported_glob_patterns() -> Vec<String> {
     let mut globs = Vec::new();
     for spec in ALL_SPECS {
@@ -147,8 +147,8 @@ fn extract_function_name(node: Node<'_>, source: &[u8]) -> String {
             return trimmed.to_string();
         }
     }
-    // En JS/TS muchas funciones son `const handlePay = (...) => {}` o `{ run: () => {} }`.
-    // Miramos el padre inmediato para rescatar un nombre util en vez de "<anonymous>".
+    // In JS/TS many functions are `const handlePay = (...) => {}` or `{ run: () => {} }`.
+    // Inspect the immediate parent to recover a useful name instead of "<anonymous>".
     if let Some(parent) = node.parent() {
         let parent_name = parent
             .child_by_field_name("name")
@@ -194,8 +194,8 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
         let own_name = extract_function_name(node, source);
         acc.max_func_lines = own_len;
 
-        // Funciones top-level (o metodos en impl/class) arrancan su cuenta interna en 0;
-        // funciones anidadas dentro de control-flow heredan el peso del anidamiento.
+        // Top-level functions and class/impl methods start their internal nesting at 0;
+        // closures/functions nested inside control flow inherit surrounding nesting weight.
         let child_nesting = if nesting > 0 { nesting + 1 } else { 0 };
         let mut own_body_cog = 0usize;
 
@@ -239,8 +239,8 @@ fn walk_node(node: Node<'_>, source: &[u8], spec: &dyn LanguageSpec, nesting: us
     } else {
         let op_text = node_op_text(node, source);
         if spec.is_boolean_op(kind, op_text) {
-            // Igual que la spec de Sonar: penalizamos la secuencia booleana inicial y
-            // cada cambio de operador (ej. `a && b || c`), no cada `&&` repetido.
+            // Matches Sonar's spec: charge the initial boolean sequence and each
+            // operator switch (e.g. `a && b || c`), not every repeated `&&`.
             match node.parent() {
                 Some(parent)
                     if spec.is_boolean_op(parent.kind(), node_op_text(parent, source)) =>
@@ -337,8 +337,8 @@ pub fn extract_ast_files(repo_path: &Path, rel_paths: &[String]) -> HashMap<Stri
         .collect()
 }
 
-/// Lee los blobs exactos en `commit_sha` via un unico `git cat-file --batch`
-/// y luego parsea los AST en paralelo con rayon. Cero data leakage en backtests T1 -> T2.
+/// Reads exact blobs at `commit_sha` via a single `git cat-file --batch` pipe and
+/// parses ASTs in parallel with rayon — zero data leakage in T1 -> T2 backtests.
 pub fn extract_ast_at_commit(
     repo_path: &Path,
     commit_sha: &str,

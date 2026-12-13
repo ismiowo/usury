@@ -14,16 +14,16 @@ fn normalize_git_path(raw: &str) -> String {
         .replace("//", "/")
 }
 
-/// Parsea una cabecera `diff --git a/<old> b/<new>` manejando paths con comillas.
+/// Parses a `diff --git a/<old> b/<new>` header, including quoted paths.
 fn parse_diff_git_header(line: &str) -> Option<(String, String)> {
     let rest = line.strip_prefix("diff --git ")?;
-    // Formato estandar sin comillas: `a/foo.py b/bar.py`
+    // Standard unquoted format: `a/foo.py b/bar.py`
     if let Some(after_a) = rest.strip_prefix("a/")
         && let Some((old_p, new_p)) = after_a.split_once(" b/")
     {
         return Some((normalize_git_path(old_p), normalize_git_path(new_p)));
     }
-    // Formato con comillas (espacios o escapes): `"a/foo bar.py" "b/foo bar.py"`
+    // Quoted format (spaces or escapes): `"a/foo bar.py" "b/foo bar.py"`
     if let Some(after_q) = rest.strip_prefix("\"a/")
         && let Some((old_p, tail)) = after_q.split_once("\" \"b/")
     {
@@ -96,10 +96,10 @@ fn flush_pending(
     });
 }
 
-/// Parsea la salida de `git log -p --unified=0 --find-renames` (mas nuevo -> mas viejo),
-/// resuelve renames hacia HEAD y devuelve commits en orden cronologico (mas viejo -> mas nuevo).
-/// Ignora las lineas de cuerpo (`+`/`-`) en O(1) y solo lee cabeceras `diff --git`, `rename`,
-/// y `@@ -a,b +c,d @@` para mantener el parser liviano y rapido.
+/// Parses `git log -p --unified=0 --find-renames` output (newest -> oldest),
+/// resolves renames forward to HEAD, and returns commits in chronological order.
+/// Skips patch body lines (`+`/`-`) in O(1) and only inspects `diff --git`, `rename`,
+/// and `@@ -a,b +c,d @@` headers to keep parsing fast.
 pub fn parse_git_patch_output(stdout: &str) -> Vec<CommitRecord> {
     let mut newest_first: Vec<CommitRecord> = Vec::new();
     let mut rename_to_head: HashMap<String, String> = HashMap::new();
@@ -175,8 +175,7 @@ pub fn parse_git_patch_output(stdout: &str) -> Vec<CommitRecord> {
 pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<CommitRecord>, String> {
     let pretty = format!("--pretty=format:{RECORD_SEP}%H|%ct|%ae|%s");
     let limit = format!("-n{max_commits}");
-    // Derivamos los globs automaticamente desde LanguageSpec para no duplicar extensiones
-    // entre el parser AST y el pathspec de git.
+    // Derive globs directly from LanguageSpec so AST parsing and git pathspecs never drift.
     let globs = crate::ast::supported_glob_patterns();
     let output = Command::new("git")
         .arg("-C")
@@ -205,8 +204,8 @@ pub fn load_git_commits(repo_path: &Path, max_commits: usize) -> Result<Vec<Comm
     Ok(parse_git_patch_output(&stdout))
 }
 
-/// Rebobina los renames ocurridos en T2 para conocer el path exacto de cada archivo
-/// en el commit frontera entre T1 y T2 (permite leer el AST historico sin leakage).
+/// Rewinds renames from T2 to find each file's exact path at the T1/T2 split commit,
+/// enabling historical AST extraction without temporal leakage.
 pub fn map_head_paths_to_past(
     head_paths: &[String],
     future_commits_chrono: &[CommitRecord],
@@ -229,8 +228,8 @@ pub fn map_head_paths_to_past(
     mapping
 }
 
-/// Lista archivos modificados entre `base_ref` y `head_ref` (o working tree si head_ref es None),
-/// preservando `(old_path_at_base, new_path_at_head)` en renames para no perder el AST base.
+/// Lists changed files between `base_ref` and `head_ref` (or working tree when None),
+/// preserving `(old_path_at_base, new_path_at_head)` across renames for accurate AST deltas.
 pub fn list_changed_files_with_renames(
     repo_path: &Path,
     base_ref: &str,

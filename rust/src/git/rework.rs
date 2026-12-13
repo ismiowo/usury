@@ -1,9 +1,9 @@
 //! Exact hunk-level early rework tracking via line-interval coordinate transforms.
 //!
-//! En v0.1.0 usabamos un proxy a nivel archivo (si se borraban lineas en un archivo
-//! tocado recientemente, sumaba rework aunque fuera en otra punta del archivo).
-//! Aca rastreamos intervalos [start, end) exactos de lineas agregadas en la ventana
-//! reciente y los desplazamos commit a commit segun los hunks `@@ -a,b +c,d @@`.
+//! In v0.1.0 we used a file-level proxy (deleting any line in a recently touched
+//! file counted as rework even if it was at the opposite end of the file).
+//! Here we track exact [start, end) intervals of recently added lines and shift
+//! their coordinates commit by commit from unified-0 hunks `@@ -a,b +c,d @@`.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hunk {
@@ -16,9 +16,9 @@ pub struct Hunk {
 }
 
 impl Hunk {
-    /// Intervalo 0-based semi-abierto [start, end) en coordenadas PRE-commit.
-    /// Para inserciones puras (`old_count == 0`), el punto de insercion es exactamente
-    /// `old_start` (despues de la linea 1-based `old_start`).
+    /// 0-based half-open interval [start, end) in pre-commit coordinates.
+    /// For pure insertions (`old_count == 0`), the insertion point is exactly
+    /// `old_start` (immediately after 1-based line `old_start`).
     pub fn pre_delete_range(self) -> (usize, usize) {
         if self.old_count == 0 {
             (self.old_start, self.old_start)
@@ -28,7 +28,7 @@ impl Hunk {
         }
     }
 
-    /// Intervalo 0-based semi-abierto [start, end) en coordenadas POST-commit.
+    /// 0-based half-open interval [start, end) in post-commit coordinates.
     pub fn post_insert_range(self) -> Option<(usize, usize)> {
         if self.new_count == 0 {
             return None;
@@ -55,9 +55,8 @@ pub struct FileReworkTracker {
 }
 
 impl FileReworkTracker {
-    /// Aplica los hunks ordenados de un commit en `commit_ts` y devuelve la cantidad
-    /// exacta de lineas borradas/reescritas que solapaban codigo agregado dentro de
-    /// `window_secs`.
+    /// Applies sorted hunks from a commit at `commit_ts` and returns the exact count
+    /// of deleted/rewritten lines that overlapped code added within `window_secs`.
     pub fn apply_commit(&mut self, commit_ts: i64, window_secs: i64, hunks: &[Hunk]) -> usize {
         self.spans
             .retain(|s| commit_ts.saturating_sub(s.ts) <= window_secs);
@@ -77,14 +76,14 @@ impl FileReworkTracker {
             for hunk in hunks {
                 let (d0, d1) = hunk.pre_delete_range();
 
-                // Parte intacta estrictamente antes del hunk
+                // Intact segment strictly before the hunk
                 if cur_start < d0 {
                     let left_end = cur_end.min(d0);
                     push_shifted(&mut next_spans, cur_start, left_end, cum_shift, span.ts);
                     cur_start = left_end;
                 }
 
-                // Parte que solapa exactamente con lineas borradas/reemplazadas
+                // Segment overlapping deleted or replaced lines
                 if cur_start < cur_end && cur_start < d1 && cur_end > d0 {
                     let ov_start = cur_start.max(d0);
                     let ov_end = cur_end.min(d1);
@@ -98,7 +97,7 @@ impl FileReworkTracker {
                 }
             }
 
-            // Cola que sobrevivio a todos los hunks del commit
+            // Tail surviving all hunks in this commit
             if cur_start < cur_end {
                 push_shifted(&mut next_spans, cur_start, cur_end, cum_shift, span.ts);
             }
@@ -114,7 +113,7 @@ impl FileReworkTracker {
             }
         }
 
-        // Ordenamos y compactamos spans contiguos del mismo commit para no crecer sin limite
+        // Sort and merge contiguous spans from the same commit to keep span count bounded
         next_spans.sort_unstable_by_key(|s| (s.start, s.end));
         let mut merged: Vec<AddedSpan> = Vec::with_capacity(next_spans.len());
         for span in next_spans {
@@ -154,7 +153,7 @@ mod tests {
     #[test]
     fn unrelated_deletion_elsewhere_in_file_counts_zero_rework() {
         let mut tracker = FileReworkTracker::default();
-        // Dia 1: se agregan 50 lineas al final del archivo (lineas 500..550)
+        // Day 1: add 50 lines near the end of the file (lines 500..550)
         let r1 = tracker.apply_commit(
             DAY,
             WINDOW,
@@ -167,7 +166,7 @@ mod tests {
         );
         assert_eq!(r1, 0);
 
-        // Dia 3: otro dev borra 30 lineas legacy arriba (lineas 10..40) -> cero solapamiento
+        // Day 3: another dev deletes 30 legacy lines near the top (lines 10..40) -> zero overlap
         let r2 = tracker.apply_commit(
             3 * DAY,
             WINDOW,
@@ -184,7 +183,7 @@ mod tests {
     #[test]
     fn tracks_exact_overlap_after_coordinate_shift_above() {
         let mut tracker = FileReworkTracker::default();
-        // Dia 1: agrega 10 lineas en 11..21 (0-based [10, 20))
+        // Day 1: add 10 lines at 11..21 (0-based [10, 20))
         tracker.apply_commit(
             DAY,
             WINDOW,
@@ -196,7 +195,7 @@ mod tests {
             }],
         );
 
-        // Dia 2: inserta 5 lineas arriba del todo -> el bloque pasa a 16..26 (0-based [15, 25))
+        // Day 2: insert 5 lines at top -> block shifts to 16..26 (0-based [15, 25))
         let r_shift = tracker.apply_commit(
             2 * DAY,
             WINDOW,
@@ -209,7 +208,7 @@ mod tests {
         );
         assert_eq!(r_shift, 0);
 
-        // Dia 5: reescribe lineas 18..22 (4 lineas) -> debe detectar exactamente 4 lineas de rework
+        // Day 5: rewrite lines 18..22 (4 lines) -> must detect exactly 4 rework lines
         let r_hit = tracker.apply_commit(
             5 * DAY,
             WINDOW,
@@ -226,7 +225,7 @@ mod tests {
     #[test]
     fn insertion_inside_recent_span_splits_without_false_rework() {
         let mut tracker = FileReworkTracker::default();
-        // Agrega 10 lineas en 11..21 ([10, 20))
+        // Add 10 lines at 11..21 ([10, 20))
         tracker.apply_commit(
             DAY,
             WINDOW,
@@ -238,7 +237,7 @@ mod tests {
             }],
         );
 
-        // Inserta 3 lineas en el medio (despues de linea 15) -> 0 rework
+        // Insert 3 lines in the middle (after line 15) -> 0 rework
         let r_ins = tracker.apply_commit(
             2 * DAY,
             WINDOW,
@@ -251,7 +250,7 @@ mod tests {
         );
         assert_eq!(r_ins, 0);
 
-        // Dia 4: borra lineas 19..24 (la segunda mitad desplazada [18, 23)) -> 5 lineas exactas
+        // Day 4: delete lines 19..24 (shifted second half [18, 23)) -> exactly 5 rework lines
         let r_del = tracker.apply_commit(
             4 * DAY,
             WINDOW,
@@ -278,7 +277,7 @@ mod tests {
                 new_count: 20,
             }],
         );
-        // Dia 20 (> 14 dias): borrar esas lineas ya no es rework temprano
+        // Day 20 (> 14 days): deleting those lines is no longer early rework
         let r = tracker.apply_commit(
             20 * DAY,
             WINDOW,

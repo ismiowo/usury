@@ -142,10 +142,10 @@ mod py_bindings {
         pub t3_commits: usize,
         pub split_sha: String,
         pub split_ts: i64,
-        /// Filas de entrenamiento (T1 -> T2) para calibrar pesos.
+        /// Training rows (T1 -> T2) used to calibrate pillar weights.
         pub rows: Vec<PyTemporalRow>,
-        /// Filas estrictamente out-of-sample (T1+T2 -> T3) para auditar los pesos ya congelados.
-        /// Si el historial es muy corto para 3 ventanas, queda vacio y Python lo advierte.
+        /// Strictly out-of-sample rows (T1+T2 -> T3) to audit frozen weights.
+        /// Empty when history is too short for 3 windows (warned in Python).
         pub eval_rows: Vec<PyTemporalRow>,
         pub eval_split_sha: String,
         pub eval_split_ts: i64,
@@ -328,9 +328,9 @@ mod py_bindings {
             });
         }
 
-        // Validacion rolling-origin de 3 ventanas cuando hay suficiente historia (>= 60 commits):
-        // - Fit de pesos: T1 (0..40%) -> T2 (40%..70%)
-        // - Evaluacion estrictamente out-of-sample: T1+T2 (0..70%) -> T3 (70%..100%)
+        // 3-window rolling-origin validation when history is long enough (>= 60 commits):
+        // - Fit weights: T1 (0..40%) -> T2 (40%..70%)
+        // - Strictly out-of-sample evaluation: T1+T2 (0..70%) -> T3 (70%..100%)
         if total_commits >= 60 {
             let cut1 = ((total_commits as f64) * 0.40) as usize;
             let cut2 = ((total_commits as f64) * 0.70) as usize;
@@ -377,7 +377,7 @@ mod py_bindings {
             });
         }
 
-        // Fallback de 2 ventanas solo para repos chicos (< 60 commits); Python lo etiqueta in-sample.
+        // 2-window fallback for small repos (< 60 commits); Python labels results in-sample.
         let split_idx = ((total_commits as f64) * split_ratio.clamp(0.2, 0.85)) as usize;
         let split_idx = split_idx.clamp(1, total_commits - 1);
         let (rows, split_sha, split_ts) = build_temporal_rows(
